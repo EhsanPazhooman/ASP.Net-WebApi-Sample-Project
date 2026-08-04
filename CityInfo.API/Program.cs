@@ -3,10 +3,7 @@ using Microsoft.AspNetCore.StaticFiles;
 var builder = WebApplication.CreateBuilder(args);
 
 // Add services to the container.
-builder.Services.AddControllers(options =>
-{
-    options.ReturnHttpNotAcceptable = true;
-});
+builder.Services.AddControllers().AddNewtonsoftJson();
 
 // builder.Services.AddProblemDetails(options =>
 // {
