@@ -1,4 +1,6 @@
 ﻿using System.Collections;
+using AutoMapper;
+using CityInfo.API.Entities;
 using CityInfo.API.Models;
 using CityInfo.API.Services;
 using Microsoft.AspNetCore.JsonPatch;
@@ -12,159 +14,158 @@ public class PointsOfInterestController : ControllerBase
 {
     private readonly ILogger<PointsOfInterestController> _logger;
     private readonly IMailService _mailService;
-    private readonly CitiesDataStore _citiesDataStore;
+    private readonly ICityInfoRepository _cityInfoRepository;
+    private readonly IMapper _mapper;
+    
     public PointsOfInterestController(ILogger<PointsOfInterestController> logger, IMailService mailService, 
-        CitiesDataStore citiesDataStore)
+        ICityInfoRepository cityInfoRepository, IMapper mapper)
     {
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _mailService = mailService ?? throw new ArgumentNullException(nameof(mailService));
-        _citiesDataStore = citiesDataStore ?? throw new ArgumentNullException(nameof(citiesDataStore));
+        _cityInfoRepository = cityInfoRepository ?? throw new ArgumentNullException(nameof(cityInfoRepository));
+        _mapper = mapper ?? throw new ArgumentNullException(nameof(mapper));
     }
 
 
     [HttpGet]
-    public ActionResult<IEnumerable<PointOfInterestDto>> GetPointsOfInterest(int cityId)
+    public async Task<ActionResult<IEnumerable<PointOfInterestDto>>> GetPointsOfInterest(int cityId)
     {
-        var city = _citiesDataStore.Cities.FirstOrDefault(c => c.Id == cityId);
-
-        if (city == null)
+        if (!await _cityInfoRepository.CityExistsAsync(cityId))
         {
-            _logger.LogInformation($"City with id {cityId} was not found");
+            _logger.LogInformation(
+                $"City with id {cityId} wasn't found when accessing points of interest.");
             return NotFound();
         }
-
-        return Ok(city.PointOfInterests);
+        
+        var pointOfInterestForCity = await _cityInfoRepository.GetPointsOfInterestForCityAsync(cityId);
+        
+        return Ok(_mapper.Map<IEnumerable<PointOfInterestDto>>(pointOfInterestForCity));
     }
 
     [HttpGet("{pointOfInterestId}", Name = "GetPointOfInterest")]
-    public ActionResult<PointOfInterestDto> GetPointOfInterest(int cityId, int pointOfInterestId)
+    public async Task<ActionResult<PointOfInterestDto>> GetPointOfInterest(
+        int cityId, int pointOfInterestId)
     {
-        var city = _citiesDataStore.Cities.FirstOrDefault(c => c.Id == cityId);
-        
-        if (city == null)
+        if (!await _cityInfoRepository.CityExistsAsync(cityId))
+        {
             return NotFound();
-        
-        var pointOfInterest = city.PointOfInterests.FirstOrDefault(p => p.Id == pointOfInterestId);
-        
-        if (pointOfInterest == null)
-            return NotFound();
+        }
 
-        return Ok(pointOfInterest);
+        var pointOfInterest = await _cityInfoRepository
+            .GetPointOfInterestForCityAsync(cityId, pointOfInterestId);
+
+        if (pointOfInterest == null)
+        {
+            return NotFound();
+        }
+        
+        return Ok(_mapper.Map<PointOfInterestDto>(pointOfInterest));
     }
 
     [HttpPost]
-    public ActionResult<PointOfInterestDto> CreatePointOfInterest(int cityId, PointOfInterestDto pointOfInterest)
+    public async Task<ActionResult<PointOfInterestDto>> CreatePointOfInterest(int cityId, 
+        PointOfInterestForCreationDto pointOfInterest)
     {
-        
-        var city = _citiesDataStore.Cities.FirstOrDefault(c => c.Id == cityId);
-        
-        if (city == null)
-            return NotFound();
-        
-        var maxPointOfInterestId = _citiesDataStore.Cities.SelectMany(c => c.PointOfInterests)
-            .Max(p => p.Id);
-
-        var finalPointOfInterest = new PointOfInterestDto()
+        if (!await _cityInfoRepository.CityExistsAsync(cityId))
         {
-            Id = ++maxPointOfInterestId,
-            Name = pointOfInterest.Name,
-            Description = pointOfInterest.Description
-        };
-        
-        city.PointOfInterests.Add(finalPointOfInterest);
+            return NotFound();
+        }
 
-        return CreatedAtRoute("GetPointOfInterest",
-            new
+        var finalPointOfInterest = _mapper.Map<PointOfInterest>(pointOfInterest);
+        
+        await _cityInfoRepository.AddPointOfInterestForCityAsync(cityId, finalPointOfInterest);
+        
+        await _cityInfoRepository.SaveChangesAsync();
+        
+        var createdPointOfInterestToReturn = 
+            _mapper.Map<Models.PointOfInterestDto>(finalPointOfInterest);
+
+        return CreatedAtRoute("GetPointOfInterest", 
+            new 
             {
-                cityId = city.Id,
-                pointOfInterestId = finalPointOfInterest.Id
+                cityId = cityId,
+                pointOfInterestId = createdPointOfInterestToReturn.Id
             }, 
-            finalPointOfInterest);
+            createdPointOfInterestToReturn);
     }
 
     [HttpPut("{pointOfInterestId}")]
-    public ActionResult UpdatePointOfInterest(int cityId, int pointOfInterestId,
+    public async Task<ActionResult> UpdatePointOfInterest(int cityId, int pointOfInterestId,
         PointOfInterestForUpdateDto pointOfInterest)
     {
-        var city = _citiesDataStore.Cities.FirstOrDefault(c => c.Id == cityId);
-
-        if (city == null)
+        if (!await _cityInfoRepository.CityExistsAsync(cityId))
         {
             return NotFound();
         }
         
-        var pointOfInterestToUpdate = city.PointOfInterests.FirstOrDefault(p => p.Id == pointOfInterestId);
-
-        if (pointOfInterestToUpdate == null)
+        var pointOfInterestEntity = await _cityInfoRepository
+            .GetPointOfInterestForCityAsync(cityId, pointOfInterestId);
+        if (pointOfInterestEntity == null)
         {
             return NotFound();
         }
         
-        pointOfInterestToUpdate.Name = pointOfInterest.Name;
-        pointOfInterestToUpdate.Description = pointOfInterest.Description;
-        
+        _mapper.Map(pointOfInterest, pointOfInterestEntity);
+
+        await _cityInfoRepository.SaveChangesAsync();
+
         return NoContent();
     }
 
     [HttpPatch("{pointOfInterestId}")]
-    public ActionResult PartiallyUpdatePointOfInterest(int cityId, int pointOfInterestId,
+    public async Task<ActionResult> PartiallyUpdatePointOfInterest(int cityId, int pointOfInterestId,
         JsonPatchDocument<PointOfInterestForUpdateDto> patch)
     {
-        var city = _citiesDataStore.Cities.FirstOrDefault(c => c.Id == cityId);
-
-        if (city == null)
+        if (!await _cityInfoRepository.CityExistsAsync(cityId))
         {
             return NotFound();
         }
         
-        var pointOfInterestFromStore = city.PointOfInterests.FirstOrDefault(p => p.Id == pointOfInterestId);
-
-        if (pointOfInterestFromStore == null)
+        var pointOfInterestEntity = await _cityInfoRepository
+            .GetPointOfInterestForCityAsync(cityId, pointOfInterestId);
+        if (pointOfInterestEntity == null)
         {
             return NotFound();
         }
-
-        var pointOfInterestToUpdate = new PointOfInterestForUpdateDto()
-        {
-            Name = pointOfInterestFromStore.Name,
-            Description = pointOfInterestFromStore.Description,
-        };
-
-        patch.ApplyTo(pointOfInterestToUpdate, ModelState);
+        
+        var pointOfInterestToPatch = _mapper.Map<PointOfInterestForUpdateDto>(pointOfInterestEntity);
+        
+        patch.ApplyTo(pointOfInterestToPatch, ModelState);
         
         if (!ModelState.IsValid)
             return BadRequest(ModelState);
         
-        if (!TryValidateModel(pointOfInterestToUpdate))
+        if (!TryValidateModel(pointOfInterestToPatch))
             return ValidationProblem(ModelState);
         
-        pointOfInterestFromStore.Name = pointOfInterestToUpdate.Name;
-        pointOfInterestFromStore.Description = pointOfInterestToUpdate.Description;
+        _mapper.Map(pointOfInterestToPatch, pointOfInterestEntity);
+        
+        await _cityInfoRepository.SaveChangesAsync();
         
         return NoContent();
     }
 
     [HttpDelete("{pointOfInterestId}")]
-    public ActionResult DeletePointOfInterest(int cityId, int pointOfInterestId)
+    public async Task<ActionResult> DeletePointOfInterest(int cityId, int pointOfInterestId)
     {
-        var city = _citiesDataStore.Cities.FirstOrDefault(c => c.Id == cityId);
-
-        if (city == null)
+        if (!await _cityInfoRepository.CityExistsAsync(cityId))
         {
             return NotFound();
         }
         
-        var pointOfInterestFromStore = city.PointOfInterests.FirstOrDefault(p => p.Id == pointOfInterestId);
-
-        if (pointOfInterestFromStore == null)
+        var pointOfInterestEntity = await _cityInfoRepository
+            .GetPointOfInterestForCityAsync(cityId, pointOfInterestId);
+        if (pointOfInterestEntity == null)
         {
             return NotFound();
         }
+
+        _cityInfoRepository.DeletePointOfInterest(pointOfInterestEntity);
         
-        city.PointOfInterests.Remove(pointOfInterestFromStore);
+        await _cityInfoRepository.SaveChangesAsync();
         
         _mailService.SendMail("Point of interest deleted.",
-            $"Point of interest {pointOfInterestFromStore.Name} deleted.");
+            $"Point of interest {pointOfInterestEntity.Name} deleted.");
         
         return NoContent();
     }
